@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { supabase } from '../supabase';
+import { resetConfig, supabase } from '../supabase';
 
 export default function Auth() {
   const [email, setEmail] = useState('');
@@ -28,8 +28,9 @@ export default function Auth() {
           <button type="submit" disabled={busy}>sign in</button>
           <button type="button" disabled={busy || !email || password.length < 8} onClick={() => submit('up')}>create account</button>
         </div>
-        <p className="dim">Code you run or save is recorded and visible to the service owner. Saved code is also visible to admins.</p>
+        <p className="dim">Code you run or save is recorded in the server's database. Saved code is also visible to admins.</p>
         <p className="err">{message}</p>
+        <button type="button" onClick={resetConfig}>change server settings</button>
       </form>
     </main>
   );
