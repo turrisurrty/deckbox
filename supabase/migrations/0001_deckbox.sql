@@ -5,14 +5,11 @@ create schema if not exists private;
 create table public.profiles (
   id           uuid primary key references auth.users(id) on delete cascade,
   email        text not null,
-  role         text not null default 'user' check (role in ('user','admin','owner')),
+  role         text not null default 'user' check (role in ('user','admin')),
   blocked      boolean not null default false,
   block_reason text,
   created_at   timestamptz not null default now()
 );
--- At most ONE owner can ever exist.
-create unique index profiles_single_owner on public.profiles (role) where role = 'owner';
-
 create table public.app_sessions (
   session_id uuid primary key,
   user_id    uuid not null references public.profiles(id) on delete cascade,
@@ -53,33 +50,18 @@ language sql stable security definer set search_path = '' as $$
      and not exists (select 1 from public.app_sessions a where a.session_id = private.sid() and a.revoked)
 $$;
 
--- Owner powers work only in the owner's NEWEST sign-in, so the account
--- cannot be used from two places at once.
-create function private.is_owner() returns boolean
-language sql stable security definer set search_path = '' as $$
-  select private.is_active()
-     and exists (select 1 from public.profiles where id = auth.uid() and role = 'owner')
-     and private.sid() = (select s.id from auth.sessions s where s.user_id = auth.uid()
-                          order by s.created_at desc limit 1)
-$$;
-
 create function private.is_staff() returns boolean
 language sql stable security definer set search_path = '' as $$
-  select private.is_owner() or (private.is_active()
-     and exists (select 1 from public.profiles where id = auth.uid() and role = 'admin'))
+  select private.is_active()
+     and exists (select 1 from public.profiles where id = auth.uid() and role = 'admin')
 $$;
 
--- Admins may moderate plain users; the owner may moderate anyone but the owner.
+-- Admins may moderate plain users only.
 create function private.can_moderate(target uuid) returns boolean
 language sql stable security definer set search_path = '' as $$
-  select target <> auth.uid() and exists (
-    select 1 from public.profiles t where t.id = target and t.role <> 'owner'
-      and (private.is_owner() or (private.is_staff() and t.role = 'user')))
+  select private.is_staff() and exists (
+    select 1 from public.profiles t where t.id = target and t.role = 'user')
 $$;
-
-create function private.role_of(target uuid) returns text
-language sql stable security definer set search_path = '' as
-$$ select role from public.profiles where id = target $$;
 
 create function private.log(p_action text, p_detail text default null, p_code text default null)
 returns void language sql security definer set search_path = '' as $$
@@ -97,23 +79,6 @@ begin
 end $$;
 create trigger deckbox_new_user after insert on auth.users
   for each row execute function private.on_new_user();
-
--- The owner row cannot be changed or deleted by any API request
--- (only from the SQL editor, where auth.uid() is null).
-create function private.protect_owner() returns trigger
-language plpgsql set search_path = '' as $$
-begin
-  if auth.uid() is not null and old.role = 'owner' then
-    raise exception 'The owner account is protected';
-  end if;
-  if auth.uid() is not null and tg_op = 'UPDATE' and new.role = 'owner' then
-    raise exception 'The owner role cannot be granted by the app';
-  end if;
-  if tg_op = 'DELETE' then return old; end if;
-  return new;
-end $$;
-create trigger deckbox_protect_owner before update or delete on public.profiles
-  for each row execute function private.protect_owner();
 
 create function private.on_snippet() returns trigger
 language plpgsql security definer set search_path = '' as $$
@@ -136,7 +101,7 @@ alter table public.snippets     enable row level security;
 alter table public.activity_log enable row level security;
 
 revoke all on public.profiles, public.app_sessions, public.snippets, public.activity_log from anon, authenticated;
-grant select on public.profiles, public.app_sessions, public.activity_log to authenticated;
+grant select on public.profiles, public.app_sessions to authenticated;
 grant select, delete on public.snippets to authenticated;
 grant insert (title, code), update (title, code) on public.snippets to authenticated;
 
@@ -152,11 +117,8 @@ create policy snippets_update on public.snippets for update to authenticated
   using (user_id = auth.uid() and private.is_active())
   with check (user_id = auth.uid());
 create policy snippets_delete on public.snippets for delete to authenticated
-  using ((user_id = auth.uid() and private.is_active())
-      or private.is_owner()
-      or (private.is_staff() and private.role_of(user_id) <> 'owner'));
-create policy log_owner_only on public.activity_log for select to authenticated
-  using (private.is_owner());
+  using ((user_id = auth.uid() and private.is_active()) or private.is_staff());
+-- activity_log has no policy or grant: read it in the Supabase dashboard only.
 
 -- ---------- RPC (the only way the app changes roles, blocks or sessions) ----------
 create function public.heartbeat(p_device text) returns json
@@ -170,8 +132,6 @@ begin
   elsif not exists (select 1 from auth.sessions where id = s and user_id = p.id)
      or exists (select 1 from public.app_sessions where session_id = s and revoked) then
     st := 'revoked';
-  elsif p.role = 'owner' and not private.is_owner() then
-    st := 'superseded';
   end if;
   if st = 'ok' then
     if not exists (select 1 from public.app_sessions where session_id = s) then
@@ -219,32 +179,13 @@ begin
   delete from auth.users where id = target;
 end $$;
 
-create function public.set_admin(target uuid, p_admin boolean) returns void
-language plpgsql security definer set search_path = '' as $$
-begin
-  if not private.is_owner() then raise exception 'Owner only'; end if;
-  update public.profiles set role = case when p_admin then 'admin' else 'user' end
-    where id = target and role <> 'owner';
-  perform private.log(case when p_admin then 'admin.grant' else 'admin.revoke' end,
-    (select email from public.profiles where id = target));
-end $$;
-
 revoke execute on all functions in schema private from public;
 grant usage on schema private to authenticated;
-grant execute on function private.sid(), private.is_active(), private.is_owner(),
-  private.is_staff(), private.role_of(uuid) to authenticated;
+grant execute on function private.sid(), private.is_active(), private.is_staff() to authenticated;
 revoke execute on function public.heartbeat(text), public.log_run(text), public.set_blocked(uuid,boolean,text),
-  public.remove_session(uuid), public.remove_user(uuid), public.set_admin(uuid,boolean) from public, anon;
+  public.remove_session(uuid), public.remove_user(uuid) from public, anon;
 grant execute on function public.heartbeat(text), public.log_run(text), public.set_blocked(uuid,boolean,text),
-  public.remove_session(uuid), public.remove_user(uuid), public.set_admin(uuid,boolean) to authenticated;
-
--- ---------- realtime ----------
-alter publication supabase_realtime add table public.activity_log;
--- Private presence channel: only active accounts may join or announce themselves.
-create policy deckbox_presence_read on realtime.messages for select to authenticated
-  using (realtime.topic() = 'deckbox:online' and private.is_active());
-create policy deckbox_presence_write on realtime.messages for insert to authenticated
-  with check (realtime.topic() = 'deckbox:online' and extension = 'presence' and private.is_active());
+  public.remove_session(uuid), public.remove_user(uuid) to authenticated;
 
 -- Accounts that already existed before this migration.
 insert into public.profiles (id, email)

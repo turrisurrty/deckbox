@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { supabase, type Profile, type Role, type Session, type Snippet } from '../supabase';
+import { supabase, type Profile, type Session, type Snippet } from '../supabase';
 
-export default function AdminPanel({ role, selfId }: { role: Role; selfId: string }) {
+export default function AdminPanel() {
   const [users, setUsers] = useState<Profile[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [snippets, setSnippets] = useState<Snippet[]>([]);
@@ -29,7 +29,7 @@ export default function AdminPanel({ role, selfId }: { role: Role; selfId: strin
   }
   // Supabase builders are lazy: nothing is sent unless the confirm above passes.
   const email = (id: string) => users.find((u) => u.id === id)?.email ?? id;
-  const canModerate = (u?: Profile) => !!u && u.id !== selfId && u.role !== 'owner' && (role === 'owner' || u.role === 'user');
+  const canModerate = (u?: Profile) => u?.role === 'user';
 
   return (
     <div className="panel">
@@ -41,11 +41,6 @@ export default function AdminPanel({ role, selfId }: { role: Role; selfId: strin
           <tr key={u.id}>
             <td>{u.email}</td><td>{u.role}</td><td className="err">{u.blocked ? 'BLOCKED' : ''}</td>
             <td>
-              {role === 'owner' && u.role !== 'owner' && (
-                <button onClick={() => act(`${u.role === 'admin' ? 'Remove admin rights from' : 'Make admin:'} ${u.email}?`, supabase.rpc('set_admin', { target: u.id, p_admin: u.role !== 'admin' }))}>
-                  {u.role === 'admin' ? 'revoke admin' : 'make admin'}
-                </button>
-              )}
               {canModerate(u) && <>
                 <button onClick={() => act(`${u.blocked ? 'Unblock' : 'Block'} ${u.email}?`, supabase.rpc('set_blocked', { target: u.id, p_blocked: !u.blocked, p_reason: reason || null }))}>{u.blocked ? 'unblock' : 'block'}</button>
                 <button onClick={() => act(`Permanently remove ${u.email} and their saved code?`, supabase.rpc('remove_user', { target: u.id }))}>remove</button>
@@ -73,8 +68,7 @@ export default function AdminPanel({ role, selfId }: { role: Role; selfId: strin
             <td>{email(c.user_id)}</td><td>{c.title}</td><td>{new Date(c.updated_at).toLocaleString('en-GB')}</td>
             <td>
               <button onClick={() => setOpen(c)}>view</button>
-              {(role === 'owner' || users.find((u) => u.id === c.user_id)?.role !== 'owner') &&
-                <button onClick={() => act(`Delete ${c.title} by ${email(c.user_id)}?`, supabase.from('snippets').delete().eq('id', c.id))}>delete</button>}
+                <button onClick={() => act(`Delete ${c.title} by ${email(c.user_id)}?`, supabase.from('snippets').delete().eq('id', c.id))}>delete</button>
             </td>
           </tr>
         ))}

@@ -1,16 +1,15 @@
 import { useEffect, useState } from 'react';
 import type { Session as AuthSession } from '@supabase/supabase-js';
 import { configured, supabase, type Role } from './supabase';
+import Setup from './components/Setup';
 import Auth from './components/Auth';
 import Workbench from './components/Workbench';
 import AdminPanel from './components/AdminPanel';
-import OwnerPanel from './components/OwnerPanel';
 
 const NOTICES: Record<string, string> = {
   blocked: 'Your account has been blocked by a moderator.',
   revoked: 'This session was ended by a moderator.',
   removed: 'Your account has been removed by a moderator.',
-  superseded: 'The owner account signed in somewhere else. This session is now closed.',
 };
 const HEARTBEAT_MS = 10_000;
 
@@ -19,7 +18,7 @@ export default function App() {
   const [role, setRole] = useState<Role | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<'editor' | 'admin' | 'owner'>('editor');
+  const [tab, setTab] = useState<'editor' | 'admin'>('editor');
   const userId = session?.user.id;
 
   useEffect(() => {
@@ -47,20 +46,7 @@ export default function App() {
     return () => { alive = false; window.clearInterval(timer); };
   }, [userId]);
 
-  // Presence: announce this signed-in client to the owner's live counter.
-  useEffect(() => {
-    if (!userId || !role || role === 'owner') return;
-    let channel: ReturnType<typeof supabase.channel> | undefined;
-    let cancelled = false;
-    supabase.realtime.setAuth().then(() => {
-      if (cancelled) return;
-      channel = supabase.channel('deckbox:online', { config: { private: true, presence: { key: userId } } });
-      channel.subscribe((s) => { if (s === 'SUBSCRIBED') channel!.track({ at: Date.now() }); });
-    });
-    return () => { cancelled = true; if (channel) supabase.removeChannel(channel); };
-  }, [userId, role]);
-
-  if (!configured) return <main className="center">Missing configuration. Copy .env.example to .env, fill it in and rebuild.</main>;
+  if (!configured) return <Setup />;
   if (notice) return (
     <main className="center">
       <div className="notice" role="alert"><h1>MODERATION NOTICE</h1><p>{notice}</p>
@@ -70,7 +56,7 @@ export default function App() {
   if (!session) return <Auth />;
   if (!role) return <main className="center">{error || 'Connecting...'}</main>;
 
-  const tabs = role === 'owner' ? (['editor', 'admin', 'owner'] as const) : role === 'admin' ? (['editor', 'admin'] as const) : (['editor'] as const);
+  const tabs = role === 'admin' ? (['editor', 'admin'] as const) : (['editor'] as const);
   const current = (tabs as readonly string[]).includes(tab) ? tab : 'editor';
 
   return (
@@ -85,8 +71,7 @@ export default function App() {
       </header>
       {/* The editor stays mounted so code and output survive tab switches. */}
       <div className="page" hidden={current !== 'editor'}><Workbench userId={session.user.id} /></div>
-      {current === 'admin' && <AdminPanel role={role} selfId={session.user.id} />}
-      {current === 'owner' && <OwnerPanel />}
+      {current === 'admin' && <AdminPanel />}
     </div>
   );
 }
